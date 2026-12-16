@@ -1,0 +1,188 @@
+import fs from "fs";
+import path from "path";
+import express from "express";
+import cors from "cors";
+import cookieParser from "cookie-parser";
+import helmet from "helmet";
+import { rateLimit } from "express-rate-limit";
+import mongoSanitize from "express-mongo-sanitize";
+import { env } from "./config/env";
+import authRoutes from "./routes/authRoutes";
+import contentRoutes from "./routes/contentRoutes";
+import consultationRoutes from "./routes/consultationRoutes";
+import { getHealth } from "./controllers/healthController";
+import { AUTH_COOKIE_NAME } from "./utils/jwt";
+import { AppError, errorHandler, notFoundHandler } from "./middleware/errorHandler";
+
+function resolveClientDistDir(): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), "client/dist"),
+    path.resolve(process.cwd(), "../client/dist"),
+    path.resolve(__dirname, "../../../client/dist"),
+    path.resolve(__dirname, "../../../../client/dist"),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, "index.html"))) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+function isOriginAllowed(origin: string, allowedOrigins: string[]): boolean {
+  if (allowedOrigins.includes(origin)) return true;
+  if (!env.isProd) {
+    return (
+      origin.startsWith("http://localhost:") ||
+      origin.startsWith("http://127.0.0.1:")
+    );
+  }
+  return false;
+}
+
+export function createApp(): express.Application {
+  const app = express();
+
+  app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", "data:", "https:"],
+          fontSrc: ["'self'", "data:"],
+          connectSrc: ["'self'"],
+          objectSrc: ["'none'"],
+          frameAncestors: ["'none'"],
+          baseUri: ["'self'"],
+          formAction: ["'self'"],
+        },
+      },
+      frameguard: { action: "deny" },
+      referrerPolicy: { policy: "strict-origin-when-cross-origin" },
+      crossOriginResourcePolicy: { policy: "cross-origin" },
+      crossOriginEmbedderPolicy: false,
+    })
+  );
+
+  const allowedOrigins = env.clientUrl
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  app.use(
+    cors({
+      origin(origin, callback) {
+        if (!origin || isOriginAllowed(origin, allowedOrigins)) {
+          callback(null, true);
+          return;
+        }
+        callback(new AppError(`Origin ${origin} is not allowed by CORS`, 403));
+      },
+      credentials: true,
+    })
+  );
+
+  app.use(express.json({ limit: "100kb" }));
+  app.use(express.urlencoded({ extended: true, limit: "100kb" }));
+  app.use(cookieParser());
+  app.use(mongoSanitize());
+
+  // CSRF defense-in-depth for cookie-authenticated state-changing requests
+  app.use("/api", (req, _res, next) => {
+    const safeMethods = new Set(["GET", "HEAD", "OPTIONS"]);
+    if (safeMethods.has(req.method)) {
+      next();
+      return;
+    }
+
+    const originHeader = req.get("origin");
+    if (originHeader && !isOriginAllowed(originHeader, allowedOrigins)) {
+      next(new AppError("Cross-site request blocked.", 403));
+      return;
+    }
+
+    const hasSessionCookie = Boolean(req.cookies?.[AUTH_COOKIE_NAME]);
+    if (hasSessionCookie) {
+      const referer = req.get("referer");
+      let refererAllowed = false;
+      if (referer) {
+        try {
+          refererAllowed = isOriginAllowed(new URL(referer).origin, allowedOrigins);
+        } catch {
+          refererAllowed = false;
+        }
+      }
+      const hasCustomHeader = req.get("x-requested-with") === "QviSoft-Client";
+      if (!originHeader && !refererAllowed && !hasCustomHeader) {
+        next(new AppError("CSRF validation failed for session cookie request.", 403));
+        return;
+      }
+    }
+
+    next();
+  });
+
+  const apiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      success: false,
+      message: "Too many requests. Please try again shortly.",
+    },
+  });
+
+  const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      success: false,
+      message: "Too many authentication attempts. Please wait 15 minutes.",
+    },
+  });
+
+  const registerLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000,
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      success: false,
+      message: "Too many registration attempts. Please try again later.",
+    },
+  });
+
+  app.use("/api", apiLimiter);
+  app.get("/api/health", getHealth);
+  app.use("/api/auth/login", authLimiter);
+  app.use("/api/auth/register", registerLimiter);
+  app.use("/api/auth", authRoutes);
+  app.use("/api", contentRoutes);
+  app.use("/api/consultations", consultationRoutes);
+
+  // Return JSON 404 for unknown API routes
+  app.use("/api", notFoundHandler);
+
+  // Serve built React SPA from client/dist
+  const clientDistDir = resolveClientDistDir();
+  if (clientDistDir) {
+    app.use(express.static(clientDistDir));
+    app.get("*", (_req, res) => {
+      res.sendFile(path.join(clientDistDir, "index.html"));
+    });
+  } else {
+    app.use(notFoundHandler);
+  }
+
+  app.use(errorHandler);
+
+  return app;
+}
