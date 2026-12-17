@@ -18,11 +18,10 @@ type CookieRequestLike = {
 function getCookieOptions(req?: CookieRequestLike): CookieOptions {
   const isHttps =
     Boolean(req?.secure) || req?.headers["x-forwarded-proto"] === "https";
-  const useCrossSite = env.isProd && env.crossSiteCookies && isHttps;
 
   return {
     httpOnly: true,
-    sameSite: useCrossSite ? "none" : "lax",
+    sameSite: isHttps ? "none" : "lax",
     secure: isHttps,
     path: "/",
   };

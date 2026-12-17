@@ -106,6 +106,18 @@ export function errorHandler(
     return;
   }
 
+  if (
+    err.name === "MongooseError" ||
+    err.name === "MongoNetworkError" ||
+    err.message.includes("buffering timed out")
+  ) {
+    res.status(503).json({
+      success: false,
+      message: "Service temporarily unavailable (database offline).",
+    });
+    return;
+  }
+
   if (env.isProd) {
     console.error(`[Server Error] ${err.name}: ${err.message}`);
   } else {

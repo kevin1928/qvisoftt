@@ -328,9 +328,11 @@ const adminUser = makeUser({
   role: "admin",
 });
 
-const users: InMemoryUser[] = env.isProd ? [] : [demoUser, adminUser];
+const seedFallbackData = !env.isProd || !env.mongodbUri;
 
-const consultations: ConsultationRecord[] = env.isProd
+const users: InMemoryUser[] = seedFallbackData ? [demoUser, adminUser] : [];
+
+const consultations: ConsultationRecord[] = !seedFallbackData
   ? []
   : [
   {

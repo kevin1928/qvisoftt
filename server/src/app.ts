@@ -29,13 +29,32 @@ function resolveClientDistDir(): string | null {
   return null;
 }
 
-function isOriginAllowed(origin: string, allowedOrigins: string[]): boolean {
+function isSameHostOrigin(origin: string, req: express.Request): boolean {
+  try {
+    const parsed = new URL(origin);
+    const forwardedHost = req.get("x-forwarded-host")?.split(",")[0]?.trim();
+    const host = forwardedHost || req.get("host");
+    if (host && parsed.host === host) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function isOriginAllowed(
+  origin: string,
+  allowedOrigins: string[],
+  req?: express.Request
+): boolean {
   if (allowedOrigins.includes(origin)) return true;
-  if (!env.isProd) {
-    return (
-      origin.startsWith("http://localhost:") ||
-      origin.startsWith("http://127.0.0.1:")
-    );
+  if (req && isSameHostOrigin(origin, req)) return true;
+  if (
+    origin.startsWith("http://localhost:") ||
+    origin.startsWith("http://127.0.0.1:")
+  ) {
+    return true;
   }
   return false;
 }
@@ -57,12 +76,12 @@ export function createApp(): express.Application {
           fontSrc: ["'self'", "data:"],
           connectSrc: ["'self'"],
           objectSrc: ["'none'"],
-          frameAncestors: ["'none'"],
+          frameAncestors: ["'self'", "https:", "http:"],
           baseUri: ["'self'"],
           formAction: ["'self'"],
         },
       },
-      frameguard: { action: "deny" },
+      frameguard: false,
       referrerPolicy: { policy: "strict-origin-when-cross-origin" },
       crossOriginResourcePolicy: { policy: "cross-origin" },
       crossOriginEmbedderPolicy: false,
@@ -75,15 +94,13 @@ export function createApp(): express.Application {
     .filter(Boolean);
 
   app.use(
-    cors({
-      origin(origin, callback) {
-        if (!origin || isOriginAllowed(origin, allowedOrigins)) {
-          callback(null, true);
-          return;
-        }
-        callback(new AppError(`Origin ${origin} is not allowed by CORS`, 403));
-      },
-      credentials: true,
+    cors((req, callback) => {
+      const origin = req.headers.origin;
+      if (!origin || isOriginAllowed(origin, allowedOrigins, req as express.Request)) {
+        callback(null, { origin: true, credentials: true });
+        return;
+      }
+      callback(new AppError(`Origin ${origin} is not allowed by CORS`, 403));
     })
   );
 
@@ -101,7 +118,7 @@ export function createApp(): express.Application {
     }
 
     const originHeader = req.get("origin");
-    if (originHeader && !isOriginAllowed(originHeader, allowedOrigins)) {
+    if (originHeader && !isOriginAllowed(originHeader, allowedOrigins, req)) {
       next(new AppError("Cross-site request blocked.", 403));
       return;
     }
@@ -112,7 +129,11 @@ export function createApp(): express.Application {
       let refererAllowed = false;
       if (referer) {
         try {
-          refererAllowed = isOriginAllowed(new URL(referer).origin, allowedOrigins);
+          refererAllowed = isOriginAllowed(
+            new URL(referer).origin,
+            allowedOrigins,
+            req
+          );
         } catch {
           refererAllowed = false;
         }

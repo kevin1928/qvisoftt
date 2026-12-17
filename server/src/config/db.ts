@@ -10,9 +10,6 @@ export function isDatabaseConnected(): boolean {
 
 export async function connectDatabase(): Promise<boolean> {
   if (!env.mongodbUri) {
-    if (env.isProd) {
-      throw new Error("[DB] MONGODB_URI is required in production.");
-    }
     console.warn(
       "[DB] MONGODB_URI not configured — running with in-memory fallback store."
     );
@@ -27,11 +24,8 @@ export async function connectDatabase(): Promise<boolean> {
     console.log("[DB] Connected to MongoDB");
     return true;
   } catch (err) {
-    if (env.isProd) {
-      throw err;
-    }
     console.warn(
-      "[DB] MongoDB not connected — running with development in-memory store.",
+      "[DB] MongoDB not connected — running with in-memory fallback store.",
       err instanceof Error ? err.message : err
     );
     return false;

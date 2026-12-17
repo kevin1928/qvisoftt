@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import path from "path";
 import dotenv from "dotenv";
 
@@ -6,33 +7,32 @@ dotenv.config({ path: path.resolve(process.cwd(), ".env") });
 const nodeEnv = process.env.NODE_ENV || "development";
 const isProd = nodeEnv === "production";
 
-function requireEnv(name: string, devFallback: string): string {
+function optionalEnv(name: string, fallback: string): string {
   const value = process.env[name]?.trim();
-  if (value) return value;
-  if (isProd) {
-    throw new Error(`[Config Error] Missing required environment variable: ${name}`);
-  }
-  return devFallback;
+  return value || fallback;
 }
 
-const jwtSecret = requireEnv(
-  "JWT_SECRET",
-  "qvisoft-dev-only-secret-do-not-use-in-production"
-);
-
-if (isProd && jwtSecret.length < 32) {
-  throw new Error(
-    "[Config Error] JWT_SECRET must be at least 32 characters in production."
+const rawJwtSecret = process.env.JWT_SECRET?.trim();
+if (isProd && !rawJwtSecret) {
+  console.warn(
+    "[Config Warning] JWT_SECRET not set in production — using ephemeral in-memory secret."
   );
 }
+const jwtSecret =
+  rawJwtSecret && rawJwtSecret.length >= 32
+    ? rawJwtSecret
+    : rawJwtSecret ||
+      (isProd
+        ? crypto.randomBytes(32).toString("hex")
+        : "qvisoft-dev-only-secret-do-not-use-in-production");
 
 export const env = {
-  port: Number(process.env.PORT) || 5000,
+  port: Number(process.env.PORT) || 3000,
   nodeEnv,
   isProd,
-  mongodbUri: requireEnv("MONGODB_URI", "mongodb://127.0.0.1:27017/qvisoft"),
+  mongodbUri: optionalEnv("MONGODB_URI", ""),
   jwtSecret,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d",
-  clientUrl: requireEnv("CLIENT_URL", "http://localhost:5173"),
+  clientUrl: optionalEnv("CLIENT_URL", "http://localhost:3000"),
   crossSiteCookies: process.env.CROSS_SITE_COOKIES === "true",
 } as const;
